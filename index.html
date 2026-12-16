@@ -31,36 +31,19 @@
     }
 
     select, input, button {
-      box-sizing: border-box;
       width: 100%;
+      box-sizing: border-box;
       padding: 10px;
       margin-top: 6px;
       font-size: 16px;
     }
 
     button { cursor: pointer; }
+    button:disabled { cursor: not-allowed; opacity: .6; }
 
-    button:disabled {
-      cursor: not-allowed;
-      opacity: .55;
-    }
-
-    .primary {
-      color: #fff;
-      background: #1769aa;
-      border: 0;
-    }
-
-    .record {
-      color: #fff;
-      background: #b42318;
-      border: 0;
-    }
-
-    .stop {
-      background: #eee;
-      border: 1px solid #aaa;
-    }
+    .primary { color: #fff; background: #1769aa; border: 0; }
+    .record { color: #fff; background: #b42318; border: 0; }
+    .stop { background: #eee; border: 1px solid #aaa; }
 
     video {
       display: block;
@@ -93,9 +76,9 @@
   <h1>BRIO 500 カメラ確認・録画</h1>
 
   <div class="notice">
-    ページを開くとBRIO 500の起動を試みます。初回はブラウザーのカメラ許可が必要です。<br>
-    映像はこのページに表示します。録画した場合も、自動アップロードはしません。
-    酒気帯びの有無は映像だけで判断せず、アルコール検知器も使用してください。
+    このページを開くとBRIO 500の起動を試みます。初回はブラウザーのカメラ利用許可が必要です。<br>
+    録画は任意です。録画停止後、ダウンロードを操作した場合だけPCに保存します。
+    映像はサーバーやスプレッドシートへ送信されません。酒気帯び確認には検知器も使用してください。
   </div>
 
   <label for="cameraSelect">使用するカメラ</label>
@@ -113,7 +96,7 @@
 
   <video id="cameraVideo" autoplay playsinline muted></video>
 
-  <h2>任意録画</h2>
+  <h2>録画（任意）</h2>
 
   <button id="startRecordingButton" class="record" type="button" disabled>
     録画開始
@@ -124,12 +107,12 @@
   </button>
 
   <div id="recordingStatus" class="status">
-    必要な場合だけ録画してください。録画は自動保存されません。
+    カメラ起動後、必要な場合だけ録画してください。
   </div>
 
-  <a id="downloadLink" download>録画ファイルをダウンロード</a>
+  <a id="downloadLink">録画ファイルをダウンロード（PCに保存）</a>
 
-  <h2>担当者の確認結果</h2>
+  <h2>確認結果</h2>
 
   <label for="resultSelect">カメラ確認結果</label>
   <select id="resultSelect">
@@ -142,7 +125,7 @@
   <label for="checkerName">確認者名または社員ID</label>
   <input id="checkerName" type="text" autocomplete="off">
 
-  <button id="sendResultButton" class="primary" type="button">
+  <button id="sendButton" class="primary" type="button">
     確認結果をEntry画面へ戻す
   </button>
 
@@ -163,29 +146,34 @@
 
   let cameraStream = null;
   let mediaRecorder = null;
-  let recordedChunks = [];
-  let recordingBlobUrl = '';
-  let recordingStartTime = null;
-  let startingCamera = false;
+  let recordingParts = [];
+  let recordingUrl = '';
+  let recordingStartedAt = null;
+  let cameraStarting = false;
 
-  function showStatus(element, message, type) {
-    element.textContent = message || '';
+  function setStatus(element, text, type) {
+    element.textContent = text || '';
     element.className = 'status ' + (type || '');
   }
 
-  function supportedMimeType() {
+  function supportedMimeType_() {
     if (!window.MediaRecorder) return '';
 
-    const types = [
+    const candidates = [
       'video/webm;codecs=vp9',
       'video/webm;codecs=vp8',
       'video/webm'
     ];
 
-    return types.find(type => MediaRecorder.isTypeSupported(type)) || '';
+    return candidates.find(type => MediaRecorder.isTypeSupported(type)) || '';
   }
 
-  function stopCamera(message) {
+  async function listCameras_() {
+    const devices = await navigator.mediaDevices.enumerateDevices();
+    return devices.filter(device => device.kind === 'videoinput');
+  }
+
+  function stopCamera_(message) {
     if (mediaRecorder && mediaRecorder.state === 'recording') {
       mediaRecorder.stop();
     }
@@ -198,66 +186,56 @@
     video.srcObject = null;
     stopCameraButton.disabled = true;
     startRecordingButton.disabled = true;
+    stopRecordingButton.disabled = true;
 
-    if (message) showStatus(statusMessage, message, '');
+    if (message) setStatus(statusMessage, message, '');
   }
 
-  async function listVideoDevices() {
-    const devices = await navigator.mediaDevices.enumerateDevices();
-    return devices.filter(device => device.kind === 'videoinput');
-  }
-
-  async function startBrioCamera() {
-    if (startingCamera) return;
-    startingCamera = true;
-    startCameraButton.disabled = true;
-    stopCamera('');
+  async function startBrioCamera_() {
+    if (cameraStarting) return;
 
     if (
       !navigator.mediaDevices ||
       typeof navigator.mediaDevices.getUserMedia !== 'function'
     ) {
-      showStatus(
+      setStatus(
         statusMessage,
-        'このブラウザーではカメラを利用できません。HTTPSのページで開いてください。',
+        'ブラウザーがカメラ機能を利用できません。HTTPSページで開いてください。',
         'error'
       );
-      startingCamera = false;
-      startCameraButton.disabled = false;
       return;
     }
 
-    showStatus(
-      statusMessage,
-      'BRIO 500に接続しています。許可画面が出たらカメラを許可してください。',
-      ''
-    );
+    cameraStarting = true;
+    startCameraButton.disabled = true;
+    stopCamera_('');
 
     let temporaryStream = null;
+    setStatus(statusMessage, 'BRIO 500に接続しています。許可画面が出たらカメラを許可してください。', '');
 
     try {
-      // カメラ権限を確認します。初回はブラウザーの許可操作が必要です。
+      // 初回はブラウザーのカメラ許可が必要です。
       temporaryStream = await navigator.mediaDevices.getUserMedia({
         audio: false,
         video: true
       });
 
-      const devices = await listVideoDevices();
+      const cameras = await listCameras_();
       cameraSelect.innerHTML = '';
 
-      devices.forEach(function(device, index) {
+      cameras.forEach(function(device, index) {
         const option = document.createElement('option');
         option.value = device.deviceId;
         option.textContent = device.label || ('カメラ ' + (index + 1));
         cameraSelect.appendChild(option);
       });
 
-      const brio = devices.find(device => /brio\s*500/i.test(device.label));
+      const brio = cameras.find(device => /brio\s*500/i.test(device.label));
 
       if (!brio) {
         temporaryStream.getTracks().forEach(track => track.stop());
         temporaryStream = null;
-        showStatus(
+        setStatus(
           statusMessage,
           'BRIO 500が見つかりません。USB接続、プライバシーシャッター、他アプリのカメラ使用を確認してください。',
           'error'
@@ -265,10 +243,10 @@
         return;
       }
 
-      const currentId =
+      const currentDeviceId =
         temporaryStream.getVideoTracks()[0].getSettings().deviceId;
 
-      if (currentId === brio.deviceId) {
+      if (currentDeviceId === brio.deviceId) {
         cameraStream = temporaryStream;
         temporaryStream = null;
       } else {
@@ -291,15 +269,14 @@
 
       stopCameraButton.disabled = false;
       startRecordingButton.disabled = !supportedMimeType();
-
-      showStatus(statusMessage, 'BRIO 500の映像を表示しています。', 'ok');
+      setStatus(statusMessage, 'BRIO 500の映像を表示しています。', 'ok');
     } catch (error) {
       if (temporaryStream) {
         temporaryStream.getTracks().forEach(track => track.stop());
       }
+      stopCamera_('');
 
-      stopCamera('');
-      showStatus(
+      setStatus(
         statusMessage,
         'カメラを起動できませんでした。\n' +
         'エラー名：' + (error.name || '不明') + '\n' +
@@ -307,16 +284,15 @@
         'error'
       );
     } finally {
-      startingCamera = false;
+      cameraStarting = false;
       startCameraButton.disabled = false;
     }
   }
 
-  async function changeCamera() {
+  async function changeCamera_() {
     if (!cameraSelect.value) return;
 
-    stopCamera('');
-    showStatus(statusMessage, '選択したカメラに接続しています...', '');
+    stopCamera_('');
 
     try {
       cameraStream = await navigator.mediaDevices.getUserMedia({
@@ -333,93 +309,84 @@
 
       stopCameraButton.disabled = false;
       startRecordingButton.disabled = !supportedMimeType();
-      showStatus(statusMessage, '選択したカメラの映像を表示しています。', 'ok');
+      setStatus(statusMessage, '選択したカメラの映像を表示しています。', 'ok');
     } catch (error) {
-      stopCamera('');
-      showStatus(
+      stopCamera_('');
+      setStatus(
         statusMessage,
-        'カメラを切り替えられませんでした：' +
-        (error.message || String(error)),
+        'カメラを切り替えられませんでした：' + (error.message || String(error)),
         'error'
       );
     }
   }
 
-  function startRecording() {
+  function startRecording_() {
     if (!cameraStream) {
-      showStatus(recordingStatus, '先にカメラを起動してください。', 'error');
+      setStatus(recordingStatus, '先にカメラを起動してください。', 'error');
       return;
     }
 
-    const mimeType = supportedMimeType();
+    const mimeType = supportedMimeType_();
     if (!mimeType) {
-      showStatus(recordingStatus, 'このブラウザーは録画形式に対応していません。', 'error');
+      setStatus(recordingStatus, 'このブラウザーは録画形式に対応していません。', 'error');
       return;
     }
 
-    recordedChunks = [];
+    recordingParts = [];
 
     try {
       mediaRecorder = new MediaRecorder(cameraStream, {mimeType:mimeType});
     } catch (error) {
-      showStatus(recordingStatus, '録画を開始できません：' + error.message, 'error');
+      setStatus(recordingStatus, '録画を開始できません：' + error.message, 'error');
       return;
     }
 
     mediaRecorder.ondataavailable = function(event) {
-      if (event.data && event.data.size > 0) {
-        recordedChunks.push(event.data);
-      }
+      if (event.data && event.data.size > 0) recordingParts.push(event.data);
     };
 
     mediaRecorder.onstop = function() {
-      if (!recordedChunks.length) {
-        showStatus(recordingStatus, '録画データがありません。', 'error');
+      if (!recordingParts.length) {
+        setStatus(recordingStatus, '録画データがありません。', 'error');
         return;
       }
 
-      const blob = new Blob(recordedChunks, {type:mimeType});
+      const blob = new Blob(recordingParts, {type:mimeType});
+      if (recordingUrl) URL.revokeObjectURL(recordingUrl);
+      recordingUrl = URL.createObjectURL(blob);
 
-      if (recordingBlobUrl) {
-        URL.revokeObjectURL(recordingBlobUrl);
-      }
+      const stamp = (recordingStartedAt || new Date())
+        .toISOString().replace(/[:.]/g,'-');
 
-      recordingBlobUrl = URL.createObjectURL(blob);
-      const stamp = (recordingStartTime || new Date())
-        .toISOString()
-        .replace(/[:.]/g, '-');
-
-      downloadLink.href = recordingBlobUrl;
+      downloadLink.href = recordingUrl;
       downloadLink.download = 'BRIO500_' + stamp + '.webm';
       downloadLink.textContent = '録画ファイルをダウンロード（このPCへ保存）';
       downloadLink.style.display = 'block';
 
-      showStatus(
+      setStatus(
         recordingStatus,
-        '録画を停止しました。必要なら下のリンクを押して、このPCに保存してください。録画はサーバーへ送信されていません。',
+        '録画を停止しました。必要な場合は下のリンクを押して、このPCへ保存してください。サーバーへは送信していません。',
         'ok'
       );
     };
 
-    recordingStartTime = new Date();
+    recordingStartedAt = new Date();
     mediaRecorder.start();
-
     startRecordingButton.disabled = true;
     stopRecordingButton.disabled = false;
-    showStatus(recordingStatus, '録画中です。', 'warn');
+    setStatus(recordingStatus, '録画中です。', 'warn');
   }
 
-  function stopRecording() {
+  function stopRecording_() {
     if (!mediaRecorder || mediaRecorder.state !== 'recording') return;
-
     mediaRecorder.stop();
-    startRecordingButton.disabled = !cameraStream;
     stopRecordingButton.disabled = true;
+    startRecordingButton.disabled = !cameraStream;
   }
 
-  function sendResultToEntry() {
+  function sendResult_() {
     if (!cameraStream) {
-      showStatus(statusMessage, '先にBRIO 500を起動してください。', 'error');
+      setStatus(statusMessage, '先にBRIO 500の映像を起動してください。', 'error');
       return;
     }
 
@@ -427,55 +394,44 @@
     const checker = checkerName.value.trim();
 
     if (!result) {
-      showStatus(statusMessage, '確認結果を選択してください。', 'error');
+      setStatus(statusMessage, 'カメラ確認結果を選択してください。', 'error');
       return;
     }
-
     if (!checker) {
-      showStatus(statusMessage, '確認者名または社員IDを入力してください。', 'error');
+      setStatus(statusMessage, '確認者名または社員IDを入力してください。', 'error');
       return;
     }
-
     if (!window.opener || window.opener.closed) {
-      showStatus(
-        statusMessage,
-        'Entry画面からカメラ画面を開いてください。',
-        'error'
-      );
+      setStatus(statusMessage, 'Entry画面からカメラ画面を開いてください。', 'error');
       return;
     }
 
     window.opener.postMessage({
-      type: 'BRIO_CAMERA_RESULT',
-      result: result,
-      checker: checker,
-      checkedAt: new Date().toISOString(),
-      recordingDownloadedLocally: Boolean(recordingBlobUrl)
+      type:'BRIO_CAMERA_RESULT',
+      result:result,
+      checker:checker,
+      checkedAt:new Date().toISOString(),
+      recordingAvailable:Boolean(recordingUrl)
     }, '*');
 
-    showStatus(statusMessage, '確認結果をEntry画面へ戻しました。', 'ok');
+    setStatus(statusMessage, '確認結果をEntry画面へ戻しました。', 'ok');
   }
 
-  cameraSelect.addEventListener('change', changeCamera);
-  startCameraButton.addEventListener('click', startBrioCamera);
-  stopCameraButton.addEventListener('click', function() {
-    stopCamera('カメラを停止しました。');
-  });
-  startRecordingButton.addEventListener('click', startRecording);
-  stopRecordingButton.addEventListener('click', stopRecording);
-  document.getElementById('sendButton').addEventListener('click', sendResultToEntry);
+  cameraSelect.addEventListener('change', changeCamera_);
+  startCameraButton.addEventListener('click', startBrioCamera_);
+  stopCameraButton.addEventListener('click', () => stopCamera_('カメラを停止しました。'));
+  startRecordingButton.addEventListener('click', startRecording_);
+  stopRecordingButton.addEventListener('click', stopRecording_);
+  document.getElementById('sendButton').addEventListener('click', sendResult_);
 
   window.addEventListener('beforeunload', function() {
-    if (mediaRecorder && mediaRecorder.state === 'recording') {
-      mediaRecorder.stop();
-    }
-    stopCamera('');
-    if (recordingBlobUrl) URL.revokeObjectURL(recordingBlobUrl);
+    if (mediaRecorder && mediaRecorder.state === 'recording') mediaRecorder.stop();
+    stopCamera_('');
+    if (recordingUrl) URL.revokeObjectURL(recordingUrl);
   });
 
-  // ページを開いたらカメラの起動を試みます。
-  // 初回のブラウザー許可は利用者が行う必要があります。
-  window.addEventListener('load', startBrioCamera);
+  // ページを開いたときに起動を試みます。初回許可はブラウザー上で必要です。
+  window.addEventListener('load', startBrioCamera_);
 </script>
 </body>
 </html>
